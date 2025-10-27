@@ -31,6 +31,9 @@ public class DataInitializer implements CommandLineRunner {
         // 1. Cria os perfis primeiro (essencial)
         criarPerfilSeNaoExistir(NomePerfil.USUARIO);
         criarPerfilSeNaoExistir(NomePerfil.MASTER);
+        criarPerfilSeNaoExistir(NomePerfil.ADMIN);
+
+
 
         // 2. Agora, cria o usuário MASTER
         criarUsuarioMasterSeNaoExistir();

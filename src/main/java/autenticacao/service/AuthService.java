@@ -10,6 +10,7 @@ import autenticacao.model.Perfil;
 import autenticacao.model.Usuario;
 import autenticacao.model.enums.NomePerfil;
 import autenticacao.model.enums.StatusUsuario;
+import autenticacao.model.enums.Modulo;
 import autenticacao.repository.PerfilRepository;
 import autenticacao.repository.UsuarioRepository;
 import autenticacao.security.JwtService;
@@ -17,11 +18,16 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
+
+
 
 @Service
 @RequiredArgsConstructor
@@ -35,7 +41,7 @@ public class AuthService {
 
     @Transactional
     public AuthResponse registrar(RegisterRequest request) {
-
+        
         // 1. Validação (Atualizado para usar Getters)
         if (!request.getSenha().equals(request.getConfirmaSenha())) {
             throw new AuthException("As senhas não conferem.");
@@ -62,18 +68,26 @@ public class AuthService {
                 .senha(passwordEncoder.encode(request.getSenha()))
                 .perfis(Set.of(perfilUsuario))
                 .status(StatusUsuario.ATIVO)
-                .cpf(cpfLimpo) // <-- ADICIONADO
-                .telefone(telefoneLimpo) // <-- ADICIONADO
+                .cpf(cpfLimpo)
+                .telefone(telefoneLimpo)
                 .build();
 
         // 4. Salvar no banco
         Usuario usuarioSalvo = usuarioRepository.save(novoUsuario);
 
-        // 5. Gerar o token JWT
-        String token = jwtService.generateToken(usuarioSalvo);
+        // 5. Gerar o token JWT (roles/modules padrão)
+        List<String> roles = usuarioSalvo.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .map(r -> r.startsWith("ROLE_") ? r.substring(5) : r)
+                .collect(Collectors.toList());
+        // Assumimos que ADMIN recebe todos os módulos; demais recebem módulos essenciais
+        List<String> modules = roles.contains("ADMIN")
+                ? List.of(Modulo.PEDIDOS.name(), Modulo.PRODUTOS.name(), Modulo.USUARIOS.name(), Modulo.RELATORIOS.name())
+                : List.of(Modulo.PEDIDOS.name(), Modulo.PRODUTOS.name());
+        String token = jwtService.generateToken(usuarioSalvo, modules);
 
-        // 6. Retornar a resposta (Usando o construtor do AuthResponse)
-        return new AuthResponse(
+        // 6. Retornar a resposta
+        AuthResponse response = new AuthResponse(
                 token,
                 usuarioSalvo.getId(),
                 usuarioSalvo.getEmail(),
@@ -82,26 +96,87 @@ public class AuthService {
                 usuarioSalvo.getTelefone(),
                 usuarioSalvo.getCpf()
         );
+        response.setAccessToken(token);
+        response.setTokenType("Bearer");
+        response.setRoles(Set.copyOf(roles));
+        response.setModules(Set.copyOf(modules));
+        return response;
     }
+    @Transactional
+    public AuthResponse criarOutroMaster(RegisterRequest request) {
+    // 1. Validação de senha e e-mail (igual ao registrar)
+    if (!request.getSenha().equals(request.getConfirmaSenha())) {
+        throw new AuthException("As senhas não conferem.");
+    }
+    if (usuarioRepository.existsByEmail(request.getEmail())) {
+        throw new AuthException("Este email já está em uso.");
+    }
+
+    // 2. Buscar o perfil MASTER
+    Perfil perfilMaster = perfilRepository.findByNome(NomePerfil.MASTER)
+            .orElseThrow(() -> new ResourceNotFoundException("Perfil MASTER não encontrado."));
+
+    // 3. Criar o usuário MASTER
+    Usuario novoMaster = Usuario.builder()
+            .nome(request.getNome())
+            .email(request.getEmail())
+            .dataNascimento(request.getDataNascimento())
+            .senha(passwordEncoder.encode(request.getSenha()))
+            .status(StatusUsuario.ATIVO)
+            .perfis(Set.of(perfilMaster))
+            .cpf(request.getCpf())
+            .telefone(request.getTelefone())
+            .build();
+
+    // 4. Salvar e gerar token
+    Usuario usuarioSalvo = usuarioRepository.save(novoMaster);
+
+    String token = jwtService.generateToken(usuarioSalvo, List.of(Modulo.PEDIDOS.name(), Modulo.PRODUTOS.name()));
+
+    AuthResponse response = new AuthResponse(
+            token,
+            usuarioSalvo.getId(),
+            usuarioSalvo.getEmail(),
+            usuarioSalvo.getNome(),
+            usuarioSalvo.getDataNascimento(),
+            usuarioSalvo.getTelefone(),
+            usuarioSalvo.getCpf()
+    );
+    response.setAccessToken(token);
+    response.setTokenType("Bearer");
+    response.setRoles(Set.of("MASTER"));
+    response.setModules(Set.of(Modulo.PEDIDOS.name(), Modulo.PRODUTOS.name(),Modulo.USUARIOS.name(),Modulo.RELATORIOS.name()));
+    return response;
+}
 
     public AuthResponse login(LoginRequest request) {
 
-        // 1. (Atualizado para usar Getters)
+        // 1. Autenticação
         Authentication authentication = authenticationManager.authenticate(
                 new UsernamePasswordAuthenticationToken(
                         request.getEmail(),
-                        request.getSenha()
+                        request.getPassword()
                 )
         );
 
         // 2. Se a autenticação foi sucesso, buscamos o usuário
         Usuario usuario = (Usuario) authentication.getPrincipal();
 
-        // 3. Geramos o token JWT
-        String token = jwtService.generateToken(usuario);
+        // 3. Determinar roles e modules
+        List<String> roles = usuario.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .map(r -> r.startsWith("ROLE_") ? r.substring(5) : r)
+                .collect(Collectors.toList());
+        // Assumimos que ADMIN recebe todos os módulos; demais recebem módulos essenciais
+        List<String> modules = roles.contains("ADMIN") || roles.contains("MASTER")
+                ? List.of(Modulo.PEDIDOS.name(), Modulo.PRODUTOS.name(), Modulo.USUARIOS.name(), Modulo.RELATORIOS.name())
+                : List.of(Modulo.PEDIDOS.name(), Modulo.PRODUTOS.name());
 
-        // 4. Retornamos a resposta (Usando o construtor do AuthResponse)
-        return new AuthResponse(
+        // 4. Geramos o token JWT
+        String token = jwtService.generateToken(usuario, modules);
+
+        // 5. Retornamos a resposta
+        AuthResponse response = new AuthResponse(
                 token,
                 usuario.getId(),
                 usuario.getEmail(),
@@ -110,35 +185,25 @@ public class AuthService {
                 usuario.getTelefone(),
                 usuario.getCpf()
         );
+        response.setAccessToken(token);
+        response.setTokenType("Bearer");
+        response.setRoles(Set.copyOf(roles));
+        response.setModules(Set.copyOf(modules));
+        return response;
     }
 
     @Transactional
     public void recuperarSenha(RecuperarSenhaRequest request) {
-        
-        // 1. Validação simples de DTO
         if (!request.getNovaSenha().equals(request.getConfirmaNovaSenha())) {
-            // Usando sua exceção personalizada
             throw new AuthException("As senhas não conferem.");
         }
-
-        // 2. Buscar o usuário pelo email
         Usuario usuario = usuarioRepository.findByEmail(request.getEmail())
                 .orElseThrow(() -> new ResourceNotFoundException("Usuário não encontrado."));
-
-        // 3. Validar a "pergunta de segurança" (Data de Nascimento)
-        // Esta é a parte INSEGURA que você pediu para implementar por enquanto
         if (!usuario.getDataNascimento().equals(request.getDataNascimento())) {
-            // Mensagem genérica para não vazar informação
             throw new AuthException("Email ou data de nascimento inválidos.");
         }
-
-        // 4. Se passou nas validações, atualizar a senha
         String novaSenhaCriptografada = passwordEncoder.encode(request.getNovaSenha());
         usuario.setSenha(novaSenhaCriptografada);
-
-        // 5. Salvar a atualização no banco
-        // @Transactional já faria isso, mas um save() explícito é bom
         usuarioRepository.save(usuario);
     }
-
 }

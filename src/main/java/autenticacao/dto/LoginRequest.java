@@ -1,5 +1,6 @@
 package autenticacao.dto;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import jakarta.validation.constraints.NotBlank;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -14,5 +15,6 @@ public class LoginRequest {
     String email;
 
     @NotBlank(message = "Senha é obrigatório")
-    String senha;
+    @JsonAlias({"senha"})
+    String password;
 }
